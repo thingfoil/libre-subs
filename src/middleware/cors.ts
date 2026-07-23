@@ -3,10 +3,10 @@ export default defineEventHandler(async (event) => {
   
   // Define allowed origins
   const allowedOrigins = [
-    'https://pstream.mov',
-    'http://pstream.mov',
-    'https://beta.pstream.mov',
-    'http://beta.pstream.mov'
+    'https://afterstream.org',
+    'http://afterstream.org',
+    'https://beta.afterstream.org',
+    'http://beta.afterstream.org'
   ]
   
   // Check for wildcard subdomains of pstream.mov
