@@ -47,7 +47,7 @@ export default defineEventHandler(() => {
     <div class="bg-mono-card rounded-lg shadow-xl py-6 px-8 max-w-xl w-full">
       <header class="flex items-center justify-between mb-5">
         <h1 class="text-4xl font-bold text-primary-700">
-          <a class="hover:underline" href="https://wyzie.ru" alt="Toolset homepage" title="Toolset Homepage">Libre</a>
+          <a class="hover:underline" href="https://subs.afterstream.org" alt="Toolset homepage" title="Toolset Homepage">Libre</a>
           <span class="text-type-emphasized">Subs</span>
         </h1>
       </header>
