@@ -1,6 +1,7 @@
 /** @format */
 
-import { createErrorResponse, convertTmdbToImdb } from "~/utils/utils";
+import { createErrorResponse, convertTmdbToImdb, findTmdbByQuery } from "~/utils/utils";
+import type { MediaType } from "~/utils/utils";
 import type { RequestType, ResponseType } from "~/utils/types";
 import { search } from "~/utils/function";
 import dotenv from "dotenv";
@@ -8,12 +9,13 @@ dotenv.config();
 
 export default defineEventHandler(async (event) => {
   const query = getQuery(event);
-  if (!query || !query.id) {
+  const titleQuery = typeof query?.query === "string" ? query.query.trim() : "";
+  if (!query || (!query.id && !titleQuery)) {
     return createErrorResponse(
       400,
       "Bad request",
-      "No id parameter was provided. Please provide an id.",
-      "/search?id=286217",
+      "No id or query parameter was provided. Please provide an IMDb/TMDb id, or a title query.",
+      "/search?id=286217 or /search?query=the%20martian&year=2015&type=movie",
     );
   }
 
@@ -37,7 +39,7 @@ export default defineEventHandler(async (event) => {
   }
 
   // all parameters must be lowercase and without spaces
-  const id = (query.id as string).toLowerCase();
+  const id = query.id ? (query.id as string).toLowerCase() : undefined;
   const season = query.season ? parseInt(query.season as string) : undefined;
   const episode = query.episode ? parseInt(query.episode as string) : undefined;
   const languages =
@@ -47,26 +49,86 @@ export default defineEventHandler(async (event) => {
     query.encoding ? (query.encoding as string).toLowerCase().split(",") : undefined;
   const hearingImpaired = query.hi as boolean | undefined;
   const source = query.source ? (query.source as string).toLowerCase() : undefined;
-  var imdbId: string | undefined;
-  var tmdbId: string | undefined;
+  const year = query.year ? parseInt(query.year as string) : undefined;
+  const typeParam = query.type ? (query.type as string).toLowerCase() : undefined;
+  let imdbId: string | null | undefined;
+  let tmdbId: string | undefined;
 
-  if (id.includes("tt")) {
-    imdbId = id;
-  } else {
-    tmdbId = id;
-  }
-
-  if (tmdbId) {
-    const mediaType = season !== undefined ? "tv" : "movie";
-    imdbId = await convertTmdbToImdb(tmdbId, mediaType);
-  }
-
-  if (!imdbId || imdbId === null) {
+  if (query.year && (!/^\d{4}$/.test(query.year as string) || !year)) {
     return createErrorResponse(
       400,
-      "Missing required parameter",
-      "The provided ID is invalid. Please provide a valid IMDb or TMDb ID.",
+      "Invalid year",
+      "Year must be a four-digit number.",
+      "/search?query=dune&year=2021",
     );
+  }
+
+  if (typeParam && typeParam !== "movie" && typeParam !== "tv") {
+    return createErrorResponse(
+      400,
+      "Invalid type",
+      "Type must be either movie or tv.",
+      "/search?query=breaking%20bad&type=tv&season=1&episode=1",
+    );
+  }
+
+  if (typeParam === "movie" && (season !== undefined || episode !== undefined)) {
+    return createErrorResponse(
+      400,
+      "Invalid type",
+      "Season and episode can only be used with type=tv.",
+      "/search?query=breaking%20bad&type=tv&season=1&episode=1",
+    );
+  }
+
+  if (id) {
+    if (id.includes("tt")) {
+      imdbId = id;
+    } else {
+      tmdbId = id;
+    }
+
+    if (tmdbId) {
+      const mediaType: MediaType =
+        (typeParam as MediaType | undefined) ?? (season !== undefined ? "tv" : "movie");
+      imdbId = await convertTmdbToImdb(tmdbId, mediaType);
+    }
+
+    if (!imdbId) {
+      return createErrorResponse(
+        400,
+        "Missing required parameter",
+        "The provided ID is invalid. Please provide a valid IMDb or TMDb ID.",
+      );
+    }
+  } else {
+    // season/episode only make sense for TV, so use them to narrow the search
+    const mediaType: MediaType | undefined =
+      (typeParam as MediaType | undefined) ??
+      (season !== undefined || episode !== undefined ? "tv" : undefined);
+    const match = await findTmdbByQuery(titleQuery, year, mediaType);
+
+    if (!match) {
+      return createErrorResponse(
+        404,
+        "No match found",
+        `Couldn't find a ${mediaType ?? "movie or show"} matching "${titleQuery}"${year ? ` (${year})` : ""}. Try adding or removing the year or type.`,
+        "/search?query=the%20martian&year=2015&type=movie",
+      );
+    }
+
+    console.log(
+      `[Search] Query "${titleQuery}" matched ${match.mediaType} "${match.title}" (${match.year ?? "?"}), TMDB ${match.tmdbId}`,
+    );
+    imdbId = await convertTmdbToImdb(String(match.tmdbId), match.mediaType);
+
+    if (!imdbId) {
+      return createErrorResponse(
+        404,
+        "No IMDb ID found",
+        `Matched "${match.title}"${match.year ? ` (${match.year})` : ""} on TMDB, but it has no IMDb ID, so subtitles can't be looked up.`,
+      );
+    }
   }
 
   if ((season && !episode) || (!season && episode)) {

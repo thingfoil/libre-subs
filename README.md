@@ -27,3 +27,9 @@ Please note: the `id` url parameter can be used interchangable with either a TMD
 <sup>
   All parameters work with both TMDB and IMDB IDs, aswell as shows and movies.
 </sup>
+
+You can also search by name with `query` instead of `id`, optionally narrowed with `year` and `type` (`movie` or `tv`). The best TMDB match is used (exact title matches first). If you pass `season`/`episode` without a `type`, it searches TV shows.
+```
+/search?query=the martian&year=2015&type=movie
+/search?query=breaking bad&season=1&episode=1
+```

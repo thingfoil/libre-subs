@@ -122,6 +122,16 @@ export default defineEventHandler(() => {
               </a>
             </div>
             <div class="bg-mono-accent shadow-xl p-4 rounded-md flex flex-col gap-1">
+              <h3 class="font-semibold text-type-subheader">Search by name</h3>
+              <p class="text-sm text-type-dimmed">Use <code>query</code> instead of <code>id</code>. Add <code>year</code> and/or <code>type</code> (movie or tv) to narrow it down.</p>
+              <a href="/search?query=the%20martian&year=2015&type=movie" alt="Example link: search by name, year and type" title="Search by name">
+                <code class="text-sm text-primary-500 hover:text-primary-600 transition duration-100 break-words">/search?query=the martian&year=2015&type=movie</code>
+              </a>
+              <a href="/search?query=breaking%20bad&season=1&episode=1" alt="Example link: search a show by name" title="Search a show by name">
+                <code class="text-sm text-primary-500 hover:text-primary-600 transition duration-100 break-words">/search?query=breaking bad&season=1&episode=1</code>
+              </a>
+            </div>
+            <div class="bg-mono-accent shadow-xl p-4 rounded-md flex flex-col gap-1">
               <div class="flex flex-row gap-2 items-center">
                 <h3 class="font-semibold text-type-subheader">Search by language</h3>
                 <div title="You can search multiple languages by separating them with a comma.">
