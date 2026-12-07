@@ -6,6 +6,63 @@ import { numberToCardinal } from "~/utils/utils";
 import { proxyFetch } from "~/utils/proxy";
 import ISO6391 from "iso-639-1";
 
+// SubDL is a Next.js site; its internal data API lives under /_next/data/<buildId>/,
+// and the build ID changes on every SubDL deploy. Rather than hardcoding it, we
+// scrape it from the homepage and cache it, refreshing when it goes stale.
+const BUILD_ID_TTL_MS = 60 * 60 * 1000; // 1 hour
+let cachedBuildId: { id: string; fetchedAt: number } | null = null;
+
+async function subdlFetch(url: string, init?: RequestInit): Promise<Response> {
+  try {
+    return await proxyFetch(url, init);
+  } catch (e) {
+    // No proxy configured (e.g. local dev) -> go direct.
+    if (e instanceof Error && e.message.includes("No proxies available")) {
+      return fetch(url, init);
+    }
+    throw e;
+  }
+}
+
+async function getBuildId(forceRefresh = false): Promise<string> {
+  if (!forceRefresh && cachedBuildId && Date.now() - cachedBuildId.fetchedAt < BUILD_ID_TTL_MS) {
+    return cachedBuildId.id;
+  }
+
+  const res = await subdlFetch("https://subdl.com/");
+  if (!res.ok) {
+    throw new Error(`[SubDL Source] Failed to load homepage for build ID (status ${res.status})`);
+  }
+  const html = await res.text();
+  const match =
+    html.match(/"buildId"\s*:\s*"([^"]+)"/) ?? html.match(/\/_next\/static\/([^/"]+)\/_buildManifest\.js/);
+  if (!match) {
+    throw new Error("[SubDL Source] Could not find Next.js build ID on SubDL homepage");
+  }
+
+  cachedBuildId = { id: match[1], fetchedAt: Date.now() };
+  console.log(`[SubDL Source] Using build ID: ${match[1]}`);
+  return match[1];
+}
+
+/**
+ * Fetch a SubDL Next.js data path (everything after /_next/data/<buildId>/).
+ * If SubDL has redeployed since we cached the build ID, the data URL 404s; in that
+ * case we refresh the build ID once and retry.
+ */
+async function fetchSubdlData(path: string, headers: Record<string, string>): Promise<Response> {
+  let buildId = await getBuildId();
+  let res = await subdlFetch(`https://subdl.com/_next/data/${buildId}/${path}`, { headers });
+  if (res.status === 404) {
+    const freshId = await getBuildId(true);
+    if (freshId !== buildId) {
+      buildId = freshId;
+      res = await subdlFetch(`https://subdl.com/_next/data/${buildId}/${path}`, { headers });
+    }
+  }
+  return res;
+}
+
 export async function searchSubdl(request: RequestType): Promise<ResponseType[]> {
   console.log(`[SubDL Source] Searching with parameters:`, {
     imdbId: request.imdbId,
@@ -18,24 +75,16 @@ export async function searchSubdl(request: RequestType): Promise<ResponseType[]>
   });
 
   try {
-    // WARNING: This uses a hardcoded Next.js build ID. which
-    // is specific to a particular deployment of subdl. This
-    // CAN break when SubDL updates their website so yea if it
-    // dies then its probably because subdl changed the build id
-
-    const buildId = "ULEay2yh9blH4JjD-J3ba";
-    const searchApiUrl = `https://subdl.com/_next/data/${buildId}/en/search/${request.imdbId}.json?slug=${request.imdbId}`;
+    const searchApiPath = `en/search/${request.imdbId}.json?slug=${request.imdbId}`;
     const headers = {
       referer: `https://subdl.com/search/${request.imdbId}`,
       "x-nextjs-data": "1",
     };
-    const response = await (typeof proxyFetch === "function" ?
-      proxyFetch(searchApiUrl, { headers })
-    : fetch(searchApiUrl, { headers }));
+    const response = await fetchSubdlData(searchApiPath, headers);
 
     if (!response.ok) {
       throw new Error(
-        `SubDL Next.js data API request failed with status ${response.status} for URL: ${searchApiUrl}`,
+        `SubDL Next.js data API request failed with status ${response.status} for path: ${searchApiPath}`,
       );
     }
 
@@ -71,13 +120,13 @@ export async function searchSubdl(request: RequestType): Promise<ResponseType[]>
     }
 
     const searchResultItem = searchData.pageProps.list[0];
-    let finalSubtitleApiUrl = "";
+    let finalSubtitleApiPath = "";
     let finalReferer = "";
     let seasonSlug: string | null = null;
 
     if (searchResultItem.type === "movie") {
       console.log(`[SubDL Source] Movie detected.`);
-      finalSubtitleApiUrl = `https://subdl.com/_next/data/${buildId}/en/subtitle/${searchResultItem.sd_id}/${searchResultItem.slug}.json?slug=${searchResultItem.sd_id}&slug=${searchResultItem.slug}`;
+      finalSubtitleApiPath = `en/subtitle/${searchResultItem.sd_id}/${searchResultItem.slug}.json?slug=${searchResultItem.sd_id}&slug=${searchResultItem.slug}`;
       finalReferer = `https://subdl.com/movie/${searchResultItem.slug}`;
     } else if (searchResultItem.type === "tv") {
       // --- TV Show Path ---
@@ -92,14 +141,12 @@ export async function searchSubdl(request: RequestType): Promise<ResponseType[]>
         `[SubDL Source] TV Show detected (Season ${request.season}), fetching metadata to find season slug...`,
       );
 
-      const metadataApiUrl = `https://subdl.com/_next/data/${buildId}/en/subtitle/${searchResultItem.sd_id}/${searchResultItem.slug}.json?slug=${searchResultItem.sd_id}&slug=${searchResultItem.slug}`;
+      const metadataApiPath = `en/subtitle/${searchResultItem.sd_id}/${searchResultItem.slug}.json?slug=${searchResultItem.sd_id}&slug=${searchResultItem.slug}`;
       const metadataReferer = `https://subdl.com/tv/${searchResultItem.slug}`;
       const metadataHeaders = { ...headers, referer: metadataReferer };
 
-      console.log(`[SubDL Source] Calling internal Next.js metadata API: ${metadataApiUrl}`);
-      const metadataResponse = await (typeof proxyFetch === "function" ?
-        proxyFetch(metadataApiUrl, { headers: metadataHeaders })
-      : fetch(metadataApiUrl, { headers: metadataHeaders }));
+      console.log(`[SubDL Source] Calling internal Next.js metadata API: ${metadataApiPath}`);
+      const metadataResponse = await fetchSubdlData(metadataApiPath, metadataHeaders);
 
       if (!metadataResponse.ok) {
         throw new Error(
@@ -140,7 +187,7 @@ export async function searchSubdl(request: RequestType): Promise<ResponseType[]>
       if (seasonInfo && seasonInfo.number) {
         seasonSlug = seasonInfo.number;
         console.log(`[SubDL Source] Found season slug: ${seasonSlug}`);
-        finalSubtitleApiUrl = `https://subdl.com/_next/data/${buildId}/en/subtitle/${searchResultItem.sd_id}/${searchResultItem.slug}/${seasonSlug}.json?slug=${searchResultItem.sd_id}&slug=${searchResultItem.slug}&slug=${seasonSlug}`;
+        finalSubtitleApiPath = `en/subtitle/${searchResultItem.sd_id}/${searchResultItem.slug}/${seasonSlug}.json?slug=${searchResultItem.sd_id}&slug=${searchResultItem.slug}&slug=${seasonSlug}`;
         finalReferer = `https://subdl.com/tv/${searchResultItem.slug}/${seasonSlug}`;
       } else {
         throw new Error(
@@ -151,18 +198,16 @@ export async function searchSubdl(request: RequestType): Promise<ResponseType[]>
       throw new Error(`Unknown search result type: ${searchResultItem.type}`);
     }
 
-    if (!finalSubtitleApiUrl) {
+    if (!finalSubtitleApiPath) {
       throw new Error("Failed to determine final subtitle API URL.");
     }
 
     console.log(
-      `[SubDL Source] Calling final internal Next.js subtitle API: ${finalSubtitleApiUrl}`,
+      `[SubDL Source] Calling final internal Next.js subtitle API: ${finalSubtitleApiPath}`,
     );
     const finalSubtitleHeaders = { ...headers, referer: finalReferer };
 
-    const finalSubtitleResponse = await (typeof proxyFetch === "function" ?
-      proxyFetch(finalSubtitleApiUrl, { headers: finalSubtitleHeaders })
-    : fetch(finalSubtitleApiUrl, { headers: finalSubtitleHeaders }));
+    const finalSubtitleResponse = await fetchSubdlData(finalSubtitleApiPath, finalSubtitleHeaders);
 
     if (!finalSubtitleResponse.ok) {
       throw new Error(
